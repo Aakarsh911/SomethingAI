@@ -121,6 +121,7 @@ export function WorkflowChat() {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
   const [generating, setGenerating] = useState(false);
+  const generatingRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [traceRun, setTraceRun] = useState(0);
   const threadRef = useRef<HTMLDivElement>(null);

@@ -20,6 +20,10 @@ import { ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  mergeNeededConnections,
+  NeededConnectionsPanel,
+} from "./needed-connections";
 import { Dictaphone } from "./new/dictaphone";
 import { requestJson } from "./request-json";
 import { ScheduleContext } from "./schedule-context";
