@@ -82,14 +82,8 @@ func (c *Client) Transform(ctx context.Context, instruction, input string) (stri
 		Error *struct {
 			Message string `json:"message"`
 		} `json:"error"`
-		Output []struct {
-			Type    string `json:"type"`
-			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
-		} `json:"output"`
-		Usage *struct {
+		Output []responseItem `json:"output"`
+		Usage  *struct {
 			TotalTokens int `json:"total_tokens"`
 		} `json:"usage"`
 	}
@@ -105,7 +99,11 @@ func (c *Client) Transform(ctx context.Context, instruction, input string) (stri
 
 	// The SDKs' output_text, by hand: every text part of every message.
 	// web_search_call items are skipped; the final message carries the answer.
-	return outputText(body.Output), nil
+	tokens := 0
+	if body.Usage != nil {
+		tokens = body.Usage.TotalTokens
+	}
+	return outputText(body.Output), tokens, nil
 }
 
 type responsePart struct {
@@ -130,12 +128,7 @@ func outputText(output []responseItem) string {
 			}
 		}
 	}
-
-	tokens := 0
-	if body.Usage != nil {
-		tokens = body.Usage.TotalTokens
-	}
-	return text.String(), tokens, nil
+	return text.String()
 }
 
 func renderInput(text string) string {
