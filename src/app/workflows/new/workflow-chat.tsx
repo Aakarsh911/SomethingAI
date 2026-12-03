@@ -121,14 +121,14 @@ export function WorkflowChat() {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
   const [generating, setGenerating] = useState(false);
+  const generatingRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [traceRun, setTraceRun] = useState(0);
   const threadRef = useRef<HTMLDivElement>(null);
   const [shouldResetTranscript, setShouldResetTranscript] = useState(false);
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
   const stopRecordingRef = useRef<(() => void) | null>(null);
-  const generatingRef = useRef(false);
-
+  const [isRecordinggg, setIsRecordinggg] = useState(false);
   /**
    * Sends the whole conversation, not just the latest turn.
    *
@@ -482,6 +482,8 @@ export function WorkflowChat() {
           showAttach={false}
           customControls={
             <Dictaphone
+              isRecordinggg={isRecordinggg}
+              setIsRecordinggg={setIsRecordinggg}
               promptInputRef={promptInputRef}
               shouldReset={shouldResetTranscript}
               onStopRecording={(stopFn: () => void) => { stopRecordingRef.current = stopFn; }}

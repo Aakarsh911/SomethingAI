@@ -1,18 +1,22 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Dispatch, SetStateAction, useCallback, useEffect, useRef } from "react";
 import { FaMicrophone, FaStop } from "react-icons/fa";
 
 export function Dictaphone({
-  promptInputRef,
   shouldReset,
-  onStopRecording
+  onStopRecording,
+  isRecordinggg,
+  setIsRecordinggg,
+  promptInputRef
 }: {
-  promptInputRef?: React.RefObject<HTMLTextAreaElement | null>;
+  isRecordinggg: boolean;
+  setIsRecordinggg: Dispatch<SetStateAction<boolean>>;
+  promptInputRef?: React.RefObject<HTMLTextAreaElement | HTMLInputElement | null>;
   shouldReset?: boolean;
   onStopRecording?: (stopFn: () => void) => void;
 }) {
-  const [isRecording, setIsRecording] = useState(false);
+  // const [isRecording, setIsRecording] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -21,37 +25,45 @@ export function Dictaphone({
   const finalTranscriptsRef = useRef<string[]>([]);
 
   useEffect(() => {
+    // reset the partial and final transcript whenever shouldReset prop changes to true
+    // (usually when speaker submits prompt)
+    // resets HTML input element for prompting as well
     if (shouldReset) {
       transcriptRef.current = "";
       finalTranscriptsRef.current = [];
-      // Clear the textarea
-      const textarea = document.querySelector('textarea[placeholder*="automate"]') as HTMLTextAreaElement;
-      if (textarea) {
-        const nativeInputValueSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
+      // Clear the textarea or input
+      const element = promptInputRef?.current || document.querySelector('textarea[placeholder*="automate"], input[placeholder*="change"]') as HTMLTextAreaElement | HTMLInputElement;
+      if (element) {
+        const isTextarea = element.tagName === 'TEXTAREA';
+        const prototype = isTextarea ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+        const nativeInputValueSetter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
         if (nativeInputValueSetter) {
-          nativeInputValueSetter.call(textarea, "");
+          nativeInputValueSetter.call(element, "");
           const event = new Event('input', { bubbles: true });
-          textarea.dispatchEvent(event);
+          element.dispatchEvent(event);
         }
       }
     }
-  }, [shouldReset]);
+  }, [shouldReset, promptInputRef]);
 
   const updateTextarea = useCallback((text: string) => {
-    // Find the textarea in the AI_Prompt component and update it
-    const textarea = document.querySelector('textarea[placeholder*="automate"]') as HTMLTextAreaElement;
-    if (textarea) {
-      const nativeInputValueSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
+    // Use the ref if provided, otherwise fall back to querySelector
+    const element = promptInputRef?.current || document.querySelector('textarea[placeholder*="automate"], input[placeholder*="change"]') as HTMLTextAreaElement | HTMLInputElement;
+    if (element) {
+      const isTextarea = element.tagName === 'TEXTAREA';
+      const prototype = isTextarea ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+      const nativeInputValueSetter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
       if (nativeInputValueSetter) {
-        nativeInputValueSetter.call(textarea, text);
+        nativeInputValueSetter.call(element, text);
         const event = new Event('input', { bubbles: true });
-        textarea.dispatchEvent(event);
+        element.dispatchEvent(event);
       }
     }
-  }, []);
+  }, [promptInputRef]);
 
+  // Completely clean up all recording resources
   const stopRecording = useCallback(() => {
-    // Send end-of-stream signal
+    // Send end-of-stream signal and close ws
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send('');
       wsRef.current.close();
@@ -75,8 +87,9 @@ export function Dictaphone({
       streamRef.current = null;
     }
 
-    setIsRecording(false);
-  }, []);
+    setIsRecordinggg(false);
+
+  }, [setIsRecordinggg]);
 
   useEffect(() => {
     if (onStopRecording) {
@@ -128,9 +141,18 @@ export function Dictaphone({
         const processor = audioContext.createScriptProcessor(4096, 1, 1);
         processorRef.current = processor;
 
+        let chunkCount = 0;
         processor.onaudioprocess = (e) => {
           if (ws.readyState === WebSocket.OPEN) {
             const inputData = e.inputBuffer.getChannelData(0);
+
+            // Check audio level every 50 chunks
+            chunkCount++;
+            if (chunkCount % 50 === 0) {
+              const maxVolume = Math.max(...Array.from(inputData).map(Math.abs));
+              console.log('Audio level:', maxVolume.toFixed(3), 'chunks sent:', chunkCount);
+            }
+
             // Convert float32 to int16
             const int16Data = new Int16Array(inputData.length);
             for (let i = 0; i < inputData.length; i++) {
@@ -150,15 +172,15 @@ export function Dictaphone({
           const msg = JSON.parse(event.data);
 
           if (msg.type === 'partial_utterance') {
-            // Update display with partial + all finals
             const partial = msg.partial_utterance.text;
+            if (partial) console.log('Transcription:', partial);
             const allText = [...finalTranscriptsRef.current, partial].join(' ');
             transcriptRef.current = allText;
             updateTextarea(allText);
           } else if (msg.type === 'utterance') {
-            // Add final utterance to our list
             const finalText = msg.utterance.text;
             if (finalText.trim()) {
+              console.log('Final:', finalText);
               finalTranscriptsRef.current.push(finalText);
               const allText = finalTranscriptsRef.current.join(' ');
               transcriptRef.current = allText;
@@ -182,7 +204,7 @@ export function Dictaphone({
         console.log('WebSocket closed');
       };
 
-      setIsRecording(true);
+      setIsRecordinggg(true);
 
     } catch (error) {
       console.error('Error accessing microphone:', error);
@@ -190,7 +212,7 @@ export function Dictaphone({
     }
   };
 
-  return !isRecording ? (
+  return !isRecordinggg ? (
     <button
       type="button"
       onClick={startRecording}
