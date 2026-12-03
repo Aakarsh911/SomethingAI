@@ -237,6 +237,9 @@ model WorkflowStepRun {
   output Json?
   error  String?
 
+  // Every tool and model call the step made, for the debug panel.
+  trace Json?
+
   startedAt  DateTime?
   finishedAt DateTime?
 

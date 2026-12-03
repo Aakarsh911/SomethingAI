@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
-import { Plus, Trash2 } from "lucide-react";
+import { Bug, Plus, Trash2 } from "lucide-react";
 import { AgentTrace } from "@/components/agent-trace";
 import HoldButton from "@/components/kokonutui/hold-button";
 import ParticleButton from "@/components/kokonutui/particle-button";
@@ -23,6 +23,7 @@ import {
   mergeNeededConnections,
   NeededConnectionsPanel,
 } from "./needed-connections";
+import { DebugPanel } from "./debug-panel";
 import { requestJson } from "./request-json";
 import { ScheduleContext } from "./schedule-context";
 import type { SchedulePatch } from "./schedule-inspector";
@@ -152,6 +153,9 @@ function StudioInner({
   const [dismissedNeedsKey, setDismissedNeedsKey] = useState<string | null>(null);
   const [running, setRunning] = useState<false | "dry" | "live">(false);
   const [runResult, setRunResult] = useState<RunResult | null>(null);
+  const [debugOpen, setDebugOpen] = useState(false);
+  const [debugRunId, setDebugRunId] = useState<string | null>(null);
+  const [debugListKey, setDebugListKey] = useState(0);
   const saveTimer = useRef<number | null>(null);
   const lastSaved = useRef<string>(selected ? stableStringify(selected.graph) : "");
   const modifyingRef = useRef(false);
@@ -398,6 +402,22 @@ function StudioInner({
       throw new Error("Could not save before running.");
     }
 
+    // Debug mode queues the run and follows it in the panel instead of waiting.
+    if (debugOpen) {
+      const queued = await requestJson<{ runId: string }>(
+        `/api/workflows/${selected.id}/run`,
+        { method: "POST", body: { dryRun, wait: false }, fallback: "Could not run the workflow." },
+      );
+      setRunning(false);
+      if (!queued.ok) {
+        setError(queued.error);
+        throw new Error(queued.error);
+      }
+      setDebugRunId(queued.data.runId);
+      setDebugListKey((value) => value + 1);
+      return;
+    }
+
     // A run that outlasts the server's wait answers 202: a message, no `run`.
     const result = await requestJson<{ run?: RunSummary; error?: string }>(
       `/api/workflows/${selected.id}/run`,
@@ -597,6 +617,20 @@ function StudioInner({
                     {unconfigured.length === 1 ? "" : "s"} need a tool
                   </span>
                 ) : null}
+                <button
+                  type="button"
+                  className={cn(
+                    secondaryButtonClass,
+                    "gap-1.5 px-3",
+                    debugOpen && "border-g-blue/40 bg-g-blue/10 text-g-blue",
+                  )}
+                  onClick={() => setDebugOpen((value) => !value)}
+                  aria-pressed={debugOpen}
+                  title="Show each step of a run: what it got, what it produced, and any errors"
+                >
+                  <Bug className="size-3.5" />
+                  Debug
+                </button>
                 <ParticleButton
                   variant="outline"
                   size="lg"
@@ -719,6 +753,15 @@ function StudioInner({
                     />
                   </div>
                 </div>
+              ) : null}
+              {debugOpen ? (
+                <DebugPanel
+                  workflowId={selected.id}
+                  runId={debugRunId}
+                  listKey={debugListKey}
+                  onSelectRun={setDebugRunId}
+                  onClose={() => setDebugOpen(false)}
+                />
               ) : null}
               {modifying ? (
                 <div

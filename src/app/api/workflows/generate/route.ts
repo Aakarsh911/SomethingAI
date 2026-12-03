@@ -46,7 +46,7 @@ export async function POST(request: Request) {
       { status: 400 },
     );
   }
-  if (messages.some((message) => message.content.length > 2000)) {
+  if (messages.some((message) => message.content.length > 10000)) {
     return Response.json({ error: "That message is too long." }, { status: 400 });
   }
 

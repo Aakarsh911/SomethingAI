@@ -365,6 +365,16 @@ export function isFinished(status: RunStatus): boolean {
   return status === "SUCCEEDED" || status === "FAILED" || status === "CANCELED";
 }
 
+/** Recent runs without their steps, newest first, for the debug run picker. */
+export function listRunHeaders(userId: string, workflowId: string, take = 30) {
+  return prisma.workflowRun.findMany({
+    where: { workflowId, workflow: { userId } },
+    orderBy: { createdAt: "desc" },
+    take,
+    select: { id: true, status: true, trigger: true, dryRun: true, createdAt: true },
+  });
+}
+
 /** Recent runs for a workflow, newest first. Ownership-scoped via the join. */
 export function listRuns(userId: string, workflowId: string, take = 20) {
   return prisma.workflowRun.findMany({

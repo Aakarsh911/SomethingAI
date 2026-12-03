@@ -23,6 +23,10 @@ type Scope struct {
 	// Steps maps node id to output for every ancestor that has run. A step on
 	// a sibling path is not in it, even if it ran first.
 	Steps map[string]any
+	// Order lists the ids in Steps, oldest first.
+	Order []string
+	// Item is the record a per-item tool call is running for, if any.
+	Item map[string]any
 }
 
 // with returns a copy of s after a step ran. Copied rather than mutated
@@ -33,7 +37,14 @@ func (s Scope) with(nodeID string, output any) Scope {
 		steps[id] = value
 	}
 	steps[nodeID] = output
-	return Scope{Previous: output, Steps: steps}
+	order := append(s.Order[:len(s.Order):len(s.Order)], nodeID)
+	return Scope{Previous: output, Steps: steps, Order: order}
+}
+
+// withItem returns a copy of s that reads bare fields from item first.
+func (s Scope) withItem(item map[string]any) Scope {
+	s.Item = item
+	return s
 }
 
 // TemplateError is a reference that cannot be resolved.
@@ -167,12 +178,57 @@ func lookup(rawPath string, scope Scope) (any, error) {
 		return walk(output, parts[3:], rawPath)
 	}
 
-	return nil, templateErrorf("Unknown reference \"{{%s}}\".", rawPath)
+	return lookupField(parts, scope, rawPath)
 }
+
+// lookupField resolves a bare {{name}} (or {{name.more}}) to the field of that
+// name in the current item or the newest earlier output that has one.
+func lookupField(parts []string, scope Scope, rawPath string) (any, error) {
+	for _, source := range fieldSources(scope) {
+		if found, ok := findField(source, parts[0]); ok {
+			return walk(found, parts[1:], rawPath)
+		}
+	}
+	return nil, &MissingFieldError{Name: parts[0], Ref: rawPath}
+}
+
+// fieldSources is where bare fields are looked up, nearest first.
+func fieldSources(scope Scope) []any {
+	var sources []any
+	if scope.Item != nil {
+		sources = append(sources, scope.Item)
+	}
+	if len(scope.Order) == 0 && scope.Previous != nil {
+		sources = append(sources, scope.Previous)
+	}
+	for i := len(scope.Order) - 1; i >= 0; i-- {
+		sources = append(sources, scope.Steps[scope.Order[i]])
+	}
+	return sources
+}
+
+// MissingFieldError is a bare {{name}} that no earlier output provides.
+type MissingFieldError struct {
+	Name string
+	Ref  string
+}
+
+func (e *MissingFieldError) Error() string {
+	return fmt.Sprintf("Unknown reference \"{{%s}}\": no earlier step produced a %q field.", e.Ref, e.Name)
+}
+
+// Unwrap lets callers treat it as any other TemplateError.
+func (e *MissingFieldError) Unwrap() error { return &TemplateError{msg: e.Error()} }
 
 func walk(value any, parts []string, rawPath string) (any, error) {
 	cursor := value
 	for _, part := range parts {
+		// Model steps reply with text; read JSON text as the data it holds.
+		if text, ok := cursor.(string); ok {
+			if parsed, ok := parseJSONText(text); ok {
+				cursor = parsed
+			}
+		}
 		switch c := cursor.(type) {
 		case nil, undefinedValue:
 			return nil, templateErrorf("\"{{%s}}\" reads past a missing value.", rawPath)

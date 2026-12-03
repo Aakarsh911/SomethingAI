@@ -19,6 +19,7 @@ import (
 	"somethingai/worker/internal/graph"
 	"somethingai/worker/internal/llm"
 	"somethingai/worker/internal/schedule"
+	"somethingai/worker/internal/sheets"
 	"somethingai/worker/internal/store"
 )
 
@@ -234,10 +235,14 @@ func (r *Runner) execute(run store.ClaimedRun) {
 			return
 		}
 	}
-	env.OnStep = func(outcome engine.StepOutcome) error {
+	record := func(outcome engine.StepOutcome) error {
 		status := string(outcome.Status)
 		if outcome.Status == engine.StepSkipped {
 			status = "CANCELED"
+		}
+		var trace any
+		if len(outcome.Calls) > 0 {
+			trace = outcome.Calls
 		}
 		return persist(func(ctx context.Context) error {
 			return r.store.RecordStep(ctx, store.Step{
@@ -249,10 +254,18 @@ func (r *Runner) execute(run store.ClaimedRun) {
 				Input:      outcome.Input,
 				Output:     outcome.Output,
 				Error:      outcome.Error,
+				Trace:      trace,
 				StartedAt:  outcome.StartedAt,
 				FinishedAt: outcome.FinishedAt,
 			})
 		})
+	}
+	env.OnStep = record
+	// Progress is for debugging, so a failed write is logged, not fatal.
+	env.OnProgress = func(outcome engine.StepOutcome) {
+		if err := record(outcome); err != nil {
+			log.Warn("record step progress", "step", outcome.NodeID, "err", err)
+		}
 	}
 
 	result := engine.Execute(ctx, g, env)
@@ -273,18 +286,35 @@ func (r *Runner) liveEnv(ctx context.Context, userID string) (engine.Env, error)
 			if !connected {
 				return nil, fmt.Errorf("%s is not connected, so %q cannot run. Reconnect it under Integrations.", call.ServerSlug, call.ToolSlug)
 			}
-			return r.withStepTimeout(ctx, call.ToolSlug, func(ctx context.Context) (any, error) {
+			exec := func(ctx context.Context, tool string, args map[string]any) (any, error) {
 				return r.composio.Execute(ctx, composio.ExecuteRequest{
 					UserID:             userID,
-					ToolSlug:           call.ToolSlug,
-					Arguments:          call.Inputs,
+					ToolSlug:           tool,
+					Arguments:          args,
 					ConnectedAccountID: account,
 				})
+			}
+			out, err := r.withStepTimeout(ctx, call.ToolSlug, func(ctx context.Context) (any, error) {
+				// Composio's Sheets SQL mishandles NULL, negation and rows; see package sheets.
+				if call.ToolSlug == sheets.ToolSlug {
+					return sheets.Execute(ctx, exec, call.Inputs)
+				}
+				return exec(ctx, call.ToolSlug, call.Inputs)
 			})
+			// Let the engine retry with corrected arguments.
+			var rejected *composio.ToolError
+			if errors.As(err, &rejected) {
+				return nil, &engine.RejectedError{Err: err}
+			}
+			return out, err
 		},
 		CallModel: func(ctx context.Context, call engine.ModelCall) (string, error) {
+			input := engine.Stringify(call.Input)
+			if call.Context != "" {
+				input += "\n\nCONTEXT\n" + call.Context
+			}
 			out, err := r.withStepTimeout(ctx, "the model step", func(ctx context.Context) (any, error) {
-				return r.llm.Transform(ctx, call.Instruction, engine.Stringify(call.Input))
+				return r.llm.Transform(ctx, call.Instruction, input)
 			})
 			if err != nil {
 				return "", err

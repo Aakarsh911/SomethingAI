@@ -19,6 +19,8 @@ const (
 	StepSucceeded StepStatus = "SUCCEEDED"
 	StepFailed    StepStatus = "FAILED"
 	StepSkipped   StepStatus = "SKIPPED"
+	// StepRunning is only ever reported through OnProgress.
+	StepRunning StepStatus = "RUNNING"
 )
 
 type StepOutcome struct {
@@ -30,6 +32,8 @@ type StepOutcome struct {
 	Input      any
 	Output     any
 	Error      string
+	// Calls made inside the step, in order, for debugging.
+	Calls      []Call
 	StartedAt  time.Time
 	FinishedAt time.Time
 }
@@ -43,6 +47,8 @@ type ToolCall struct {
 type ModelCall struct {
 	Instruction string
 	Input       any
+	// Context is today's date and the earlier steps' outputs, as text.
+	Context string
 }
 
 type Env struct {
@@ -52,6 +58,10 @@ type Env struct {
 	// OnStep is called as each step settles, so a crashed run still leaves a
 	// readable log. An error here fails the run.
 	OnStep func(StepOutcome) error
+
+	// OnProgress reports a step still running: once as it starts and again
+	// before each call, so a hung step shows what it is waiting on.
+	OnProgress func(StepOutcome)
 
 	Now func() time.Time
 
@@ -118,6 +128,8 @@ func Execute(ctx context.Context, g *graph.Graph, env Env) Result {
 		}
 	}
 
+	run := stepRun{env: env, now: now, byID: byID, needs: downstreamNeeds(g)}
+
 	// Output of the last step that produced one, across all paths.
 	var last any
 	// Failures of individual paths, which do not stop the others.
@@ -155,7 +167,7 @@ func Execute(ctx context.Context, g *graph.Graph, env Env) Result {
 
 		// The trigger is an entry point, not work, so it is not a step.
 		if node.Kind != graph.KindTrigger {
-			outcome := runNode(ctx, node, env, now, scope)
+			outcome := run.runNode(ctx, node, scope)
 			steps = append(steps, outcome)
 			if env.OnStep != nil {
 				if err := env.OnStep(outcome); err != nil {
@@ -216,12 +228,15 @@ func Execute(ctx context.Context, g *graph.Graph, env Env) Result {
 	return Result{Status: RunSucceeded, Steps: steps, Output: last}
 }
 
-func runNode(ctx context.Context, node *graph.Node, env Env, now func() time.Time, scope Scope) StepOutcome {
+func (r stepRun) runNode(ctx context.Context, node *graph.Node, scope Scope) StepOutcome {
+	now := r.now
 	base := StepOutcome{NodeID: node.ID, Kind: node.Kind, StartedAt: now()}
 	if node.Kind == graph.KindTool {
 		base.ServerSlug = node.ServerSlug
 		base.ToolSlug = node.ToolSlug
 	}
+	r.trace = &stepTrace{base: base, now: now, emit: r.env.OnProgress}
+	r.trace.progress()
 
 	settle := func(status StepStatus, input, output any, message string) StepOutcome {
 		out := base
@@ -229,6 +244,7 @@ func runNode(ctx context.Context, node *graph.Node, env Env, now func() time.Tim
 		out.Input = input
 		out.Output = output
 		out.Error = message
+		out.Calls = r.trace.calls
 		out.FinishedAt = now()
 		return out
 	}
@@ -238,18 +254,15 @@ func runNode(ctx context.Context, node *graph.Node, env Env, now func() time.Tim
 
 	switch node.Kind {
 	case graph.KindBranch:
-		// Decided in chooseNext; recorded so the branch shows in the run log.
-		return settle(StepSucceeded, node.Condition, nil, "")
+		// Routed in chooseNext; evaluated here too so the log shows which way it went.
+		taken, err := EvaluateCondition(node.Condition, scope)
+		if err != nil {
+			return failed(node.Condition, err)
+		}
+		return settle(StepSucceeded, node.Condition, map[string]any{"taken": taken}, "")
 
 	case graph.KindLLM:
-		resolved, err := Resolve(node.Instruction, scope)
-		if err != nil {
-			return failed(node.Instruction, err)
-		}
-		instruction := jsString(resolved)
-		input := map[string]any{"instruction": instruction}
-
-		output, err := env.CallModel(ctx, ModelCall{Instruction: instruction, Input: scope.Previous})
+		input, output, err := r.runModel(ctx, node, scope)
 		if err != nil {
 			return failed(input, err)
 		}
@@ -268,19 +281,11 @@ func runNode(ctx context.Context, node *graph.Node, env Env, now func() time.Tim
 		))
 	}
 
-	resolved, err := Resolve(node.Inputs, scope)
+	inputs, output, err := r.runTool(ctx, node, scope)
 	if err != nil {
-		return failed(node.Inputs, err)
-	}
-	inputs := resolved.(map[string]any)
-
-	output, err := env.CallTool(ctx, ToolCall{
-		ServerSlug: node.ServerSlug,
-		ToolSlug:   node.ToolSlug,
-		Inputs:     inputs,
-	})
-	if err != nil {
-		return failed(inputs, err)
+		out := failed(inputs, err)
+		out.Output = output
+		return out
 	}
 	return settle(StepSucceeded, inputs, output, "")
 }

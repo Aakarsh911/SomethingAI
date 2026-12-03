@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 const defaultBaseURL = "https://backend.composio.dev"
@@ -41,9 +42,25 @@ type ExecuteRequest struct {
 	ConnectedAccountID string
 }
 
-// Execute runs one tool and returns its `data`. Composio reports tool
-// failures in a 200 body, so `successful` is checked explicitly.
+// rateLimitWaits are the pauses before each retry of a rate-limited call.
+var rateLimitWaits = []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}
+
+// Execute runs one tool and returns its `data`, retrying rate-limited calls.
 func (c *Client) Execute(ctx context.Context, req ExecuteRequest) (any, error) {
+	for attempt := 0; ; attempt++ {
+		out, err := c.execute(ctx, req)
+		if err == nil || !rateLimited(err) {
+			return out, err
+		}
+		if attempt >= len(rateLimitWaits) || !wait(ctx, rateLimitWaits[attempt]) {
+			return nil, &RateLimitError{msg: err.Error()}
+		}
+	}
+}
+
+// execute makes one call. Composio reports tool failures in a 200 body, so
+// `successful` is checked explicitly.
+func (c *Client) execute(ctx context.Context, req ExecuteRequest) (any, error) {
 	if c.apiKey == "" {
 		return nil, errors.New("COMPOSIO_API_KEY is not set, so tools cannot run.")
 	}
@@ -81,10 +98,16 @@ func (c *Client) Execute(ctx context.Context, req ExecuteRequest) (any, error) {
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		var err error
 		if detail := extractError(raw); detail != "" {
-			return nil, fmt.Errorf("%s: %s", req.ToolSlug, detail)
+			err = fmt.Errorf("%s: %s", req.ToolSlug, detail)
+		} else {
+			err = fmt.Errorf("%s: Composio answered %s", req.ToolSlug, resp.Status)
 		}
-		return nil, fmt.Errorf("%s: Composio answered %s", req.ToolSlug, resp.Status)
+		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity {
+			return nil, &ToolError{Err: err}
+		}
+		return nil, err
 	}
 
 	var result struct {
@@ -100,11 +123,50 @@ func (c *Client) Execute(ctx context.Context, req ExecuteRequest) (any, error) {
 
 	if !result.Successful {
 		if result.Error != nil && *result.Error != "" {
-			return nil, errors.New(*result.Error)
+			return nil, &ToolError{Err: errors.New(*result.Error)}
 		}
-		return nil, fmt.Errorf("%s failed.", req.ToolSlug)
+		return nil, &ToolError{Err: fmt.Errorf("%s failed.", req.ToolSlug)}
 	}
 	return result.Data, nil
+}
+
+// ToolError is the tool itself refusing the call, usually over its arguments,
+// as opposed to a network or Composio failure.
+type ToolError struct{ Err error }
+
+func (e *ToolError) Error() string { return e.Err.Error() }
+func (e *ToolError) Unwrap() error { return e.Err }
+
+// RateLimitError is a call still rate limited after retries. It does not
+// unwrap to ToolError, so the engine will not try to "fix" the arguments.
+type RateLimitError struct{ msg string }
+
+func (e *RateLimitError) Error() string {
+	return "rate limited even after retrying, try again in a minute: " + e.msg
+}
+
+// rateLimited reports whether err is a quota or rate limit, not bad arguments.
+func rateLimited(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "RESOURCE_EXHAUSTED") ||
+		strings.Contains(msg, "RATE_LIMIT_EXCEEDED") ||
+		strings.Contains(msg, "Quota exceeded") ||
+		strings.Contains(msg, "429 Too Many Requests")
+}
+
+// wait sleeps for d, or returns false if ctx ends first or would end during it.
+func wait(ctx context.Context, d time.Duration) bool {
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < d {
+		return false
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // extractError returns the innermost message in an error body (the provider's,

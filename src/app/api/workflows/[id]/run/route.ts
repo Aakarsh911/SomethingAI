@@ -1,6 +1,6 @@
 import { getCurrentUser, unauthorized } from "@/lib/auth";
 import { runWorkflow } from "@/lib/workflows/runtime";
-import { listRuns } from "@/lib/workflows/store";
+import { enqueueRun, listRuns } from "@/lib/workflows/store";
 
 export const dynamic = "force-dynamic";
 
@@ -21,6 +21,15 @@ export async function POST(
 
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
   const { id } = await params;
+
+  // Debug mode queues and returns at once, then follows the run step by step.
+  if (body.wait === false) {
+    const queued = await enqueueRun(user.id, id, "MANUAL", { dryRun: body.dryRun === true });
+    if (!queued) {
+      return Response.json({ error: "Workflow not found." }, { status: 404 });
+    }
+    return Response.json({ runId: queued.id }, { status: 202 });
+  }
 
   const outcome = await runWorkflow({
     userId: user.id,

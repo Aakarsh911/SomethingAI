@@ -267,11 +267,14 @@ type Step struct {
 	Input      any
 	Output     any
 	Error      string
+	Trace      any
 	StartedAt  time.Time
+	// FinishedAt is zero while the step is still running.
 	FinishedAt time.Time
 }
 
-// RecordStep appends one attempt at one node (always attempt 1 for now).
+// RecordStep writes one attempt at one node (always attempt 1 for now). It is
+// called while the step runs and again when it settles, updating one row.
 func (s *Store) RecordStep(ctx context.Context, step Step) error {
 	input, err := encodeJSON(step.Input)
 	if err != nil {
@@ -281,14 +284,27 @@ func (s *Store) RecordStep(ctx context.Context, step Step) error {
 	if err != nil {
 		return err
 	}
+	trace, err := encodeJSON(step.Trace)
+	if err != nil {
+		return err
+	}
+	var finished *string
+	if !step.FinishedAt.IsZero() {
+		at := ts(step.FinishedAt)
+		finished = &at
+	}
+	// createdAt is the start, so steps list in the order they began.
 	_, err = s.pool.Exec(ctx, `
 		INSERT INTO "WorkflowStepRun"
 			(id, "runId", "nodeId", "serverSlug", "toolSlug", status, attempt,
-			 input, output, error, "startedAt", "finishedAt", "createdAt")
+			 input, output, error, trace, "startedAt", "finishedAt", "createdAt")
 		VALUES (gen_random_uuid()::text, $1, $2, $3, $4, $5::"RunStatus", 1,
-			$6::jsonb, $7::jsonb, $8, $9::timestamp, $10::timestamp, $10::timestamp)`,
+			$6::jsonb, $7::jsonb, $8, $9::jsonb, $10::timestamp, $11::timestamp, $10::timestamp)
+		ON CONFLICT ("runId", "nodeId", attempt) DO UPDATE SET
+			status = EXCLUDED.status, input = EXCLUDED.input, output = EXCLUDED.output,
+			error = EXCLUDED.error, trace = EXCLUDED.trace, "finishedAt" = EXCLUDED."finishedAt"`,
 		step.RunID, step.NodeID, nullable(step.ServerSlug), nullable(step.ToolSlug), step.Status,
-		input, output, nullable(step.Error), ts(step.StartedAt), ts(step.FinishedAt),
+		input, output, nullable(step.Error), trace, ts(step.StartedAt), finished,
 	)
 	return err
 }
