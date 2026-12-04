@@ -16,7 +16,7 @@ keeps Vercel from deploying `main` on its own.
 
 The worker takes no inbound traffic, so there is no load balancer and no NAT
 gateway. It sits in a public subnet with a public IP (to reach ECR, Neon,
-Composio and OpenAI) and a security group with **no inbound rules**.
+Composio and each user's AI provider) and a security group with **no inbound rules**.
 
 Expected cost: about $5–8/month on AWS; Neon, Vercel Hobby and GitHub Actions
 are free.
@@ -57,13 +57,14 @@ Keep them in a password manager, not in chat or in the repo.
 2. **CloudWatch → Log groups → Create**: `/ecs/somethingai-worker`, retention
    14 days.
 3. **Systems Manager → Parameter Store → Create parameter**, three times, each
-   type **SecureString**:
+   type **SecureString**. The worker decrypts users' own AI keys, so it needs
+   the **same** `MCP_TOKEN_ENCRYPTION_KEY` you give Vercel in step 7:
 
    | Name | Value |
    | --- | --- |
    | `/somethingai/DATABASE_URL` | Neon **pooled** string |
    | `/somethingai/COMPOSIO_API_KEY` | Composio API key |
-   | `/somethingai/OPENAI_API_KEY` | OpenAI API key |
+   | `/somethingai/MCP_TOKEN_ENCRYPTION_KEY` | same value as on Vercel |
 
 ### 4. AWS: the role ECS starts the worker with
 
@@ -123,12 +124,11 @@ name it `read-somethingai-parameters`.
    | `NEXT_PUBLIC_APP_URL` | `https://<project>.vercel.app` or your domain |
    | `MCP_TOKEN_ENCRYPTION_KEY` | a **new** 32-byte key, see `.env.example` |
    | `COMPOSIO_API_KEY` | Composio |
-   | `OPENAI_API_KEY` | OpenAI |
-   | `OPENAI_MODEL` | optional |
    | `MODULATE_API_KEY` | Modulate, for speech-to-text in the prompt box |
 
    Keep `MCP_TOKEN_ENCRYPTION_KEY` safe: losing or changing it makes every
-   stored API key undecryptable.
+   stored API key undecryptable, including users' AI keys. There is no
+   app-wide OpenAI key: users add their own under **Settings → AI model**.
 3. **Account Settings → Tokens → Create** a token. The org and project ids are
    in `.vercel/project.json` (or under **Project Settings → General**).
 

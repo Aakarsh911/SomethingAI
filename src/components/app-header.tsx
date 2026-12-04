@@ -22,7 +22,7 @@ const NAV = [
   },
   {
     href: "/settings/integrations",
-    label: "Integrations",
+    label: "Settings",
     match: (path: string) => path.startsWith("/settings"),
   },
 ];

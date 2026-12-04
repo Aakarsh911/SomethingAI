@@ -17,8 +17,8 @@ import (
 	"github.com/joho/godotenv"
 
 	"somethingai/worker/internal/composio"
-	"somethingai/worker/internal/llm"
 	"somethingai/worker/internal/runner"
+	"somethingai/worker/internal/secret"
 	"somethingai/worker/internal/store"
 )
 
@@ -71,17 +71,26 @@ func main() {
 	}
 	defer st.Close()
 
-	model := firstNonEmpty(os.Getenv("OPENAI_STEP_MODEL"), os.Getenv("OPENAI_MODEL"), "gpt-5.5")
+	// Model steps run on each user's own key, stored encrypted by the web app
+	// with this same key. Without it only tool steps can run, which is still
+	// worth starting for, so this warns rather than exits.
+	var keys *secret.Key
+	if raw := os.Getenv("MCP_TOKEN_ENCRYPTION_KEY"); raw == "" {
+		log.Warn("MCP_TOKEN_ENCRYPTION_KEY is not set; model steps will fail")
+	} else if keys, err = secret.ParseKey(raw); err != nil {
+		log.Error("read MCP_TOKEN_ENCRYPTION_KEY", "err", err)
+		os.Exit(1)
+	}
 
 	r := runner.New(
 		cfg,
 		st,
 		composio.New(os.Getenv("COMPOSIO_API_KEY"), os.Getenv("COMPOSIO_BASE_URL")),
-		llm.New(os.Getenv("OPENAI_API_KEY"), os.Getenv("OPENAI_BASE_URL"), model),
+		keys,
 		log,
 	)
 
-	log.Info("worker started", "concurrency", cfg.Concurrency, "runTimeout", cfg.RunTimeout, "model", model)
+	log.Info("worker started", "concurrency", cfg.Concurrency, "runTimeout", cfg.RunTimeout)
 	r.Run(ctx)
 	log.Info("worker stopped")
 }
@@ -98,13 +107,4 @@ func envDuration(name string, fallback time.Duration) time.Duration {
 		return v
 	}
 	return fallback
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }

@@ -3,10 +3,12 @@
 import { AgentTrace } from "@/components/agent-trace";
 import AI_Prompt from "@/components/kokonutui/ai-prompt";
 import ParticleButton from "@/components/kokonutui/particle-button";
+import { MODEL_KEY_MISSING } from "@/lib/ai/providers";
 import type { NeededConnection } from "@/lib/mcp/needed";
 import type { GeneratedTrigger } from "@/lib/workflows/schedule";
 import { ArrowUpRight } from "lucide-react";
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { NeededConnectionsPanel } from "../needed-connections";
@@ -56,7 +58,7 @@ type Turn =
   | { role: "draft"; draft: Draft }
   | { role: "questions"; questions: Question[]; answered: boolean }
   | { role: "connect"; needs: NeededConnection[] }
-  | { role: "error"; text: string };
+  | { role: "error"; text: string; addKey?: boolean };
 
 const BUILDER_STORAGE_KEY = "somethingai.builder.v1";
 
@@ -166,6 +168,7 @@ export function WorkflowChat() {
         questions?: Question[];
         connections?: NeededConnection[];
         error?: string;
+        code?: string;
       };
 
       if (response.ok && body.connections?.length) {
@@ -202,7 +205,11 @@ export function WorkflowChat() {
           ...prev.filter((turn) => turn.role !== "connect"),
           response.ok && body.draft
             ? { role: "draft", draft: body.draft }
-            : { role: "error", text: body.error ?? "Something went wrong." },
+            : {
+                role: "error",
+                text: body.error ?? "Something went wrong.",
+                addKey: body.code === MODEL_KEY_MISSING,
+              },
         ];
         writeBuilder({ messages: next, turns: nextTurns });
         return nextTurns;
@@ -392,9 +399,18 @@ export function WorkflowChat() {
 
             if (turn.role === "error") {
               return (
-                <p key={index} className="text-sm text-destructive">
-                  {turn.text}
-                </p>
+                <div key={index} className="flex flex-col items-start gap-2">
+                  <p className="text-sm text-destructive">{turn.text}</p>
+                  {turn.addKey ? (
+                    <Link
+                      href="/settings/ai-model"
+                      className="inline-flex items-center gap-1 text-sm font-medium text-brand hover:underline"
+                    >
+                      Add your AI key
+                      <ArrowUpRight className="size-3.5" aria-hidden />
+                    </Link>
+                  ) : null}
+                </div>
               );
             }
 

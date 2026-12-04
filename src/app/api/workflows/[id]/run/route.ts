@@ -1,6 +1,8 @@
 import { getCurrentUser, unauthorized } from "@/lib/auth";
+import { hasModelKey, MissingModelKeyError } from "@/lib/ai/model-keys";
+import { parseGraph } from "@/lib/workflows/graph";
 import { runWorkflow } from "@/lib/workflows/runtime";
-import { listRuns } from "@/lib/workflows/store";
+import { getWorkflow, listRuns } from "@/lib/workflows/store";
 
 export const dynamic = "force-dynamic";
 
@@ -21,12 +23,25 @@ export async function POST(
 
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
   const { id } = await params;
+  const dryRun = body.dryRun === true;
+
+  // Model steps run on the user's own key. Refusing here beats queueing a run
+  // that fails halfway, after its earlier tool steps have already acted.
+  if (!dryRun) {
+    const workflow = await getWorkflow(user.id, id);
+    const parsed = workflow ? parseGraph(workflow.graph) : null;
+    const usesModel = parsed?.success && parsed.data.nodes.some((node) => node.kind === "llm");
+    if (usesModel && !(await hasModelKey(user.id))) {
+      const missing = new MissingModelKeyError();
+      return Response.json({ error: missing.message, code: missing.code }, { status: 409 });
+    }
+  }
 
   const outcome = await runWorkflow({
     userId: user.id,
     workflowId: id,
     trigger: "MANUAL",
-    dryRun: body.dryRun === true,
+    dryRun,
   });
 
   // Null means the workflow is missing or owned by somebody else. The same

@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -325,6 +326,37 @@ func (s *Store) ConnectedAccounts(ctx context.Context, userID string) (map[strin
 		accounts[slug] = account
 	}
 	return accounts, rows.Err()
+}
+
+/* --------------------------------------------------------------- model key */
+
+// ModelKey is a user's saved AI provider key, still encrypted.
+type ModelKey struct {
+	Provider        string
+	Model           string
+	BaseURL         string
+	EncryptedAPIKey string
+}
+
+// ModelKey returns the user's key, or found=false when they have not saved one.
+func (s *Store) ModelKey(ctx context.Context, userID string) (key ModelKey, found bool, err error) {
+	var baseURL *string
+	err = s.pool.QueryRow(ctx, `
+		SELECT provider::text, model, "baseUrl", "apiKey"
+		FROM "UserModelKey"
+		WHERE "userId" = $1`,
+		userID,
+	).Scan(&key.Provider, &key.Model, &baseURL, &key.EncryptedAPIKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ModelKey{}, false, nil
+	}
+	if err != nil {
+		return ModelKey{}, false, err
+	}
+	if baseURL != nil {
+		key.BaseURL = *baseURL
+	}
+	return key, true, nil
 }
 
 /* ----------------------------------------------------------------- helpers */
