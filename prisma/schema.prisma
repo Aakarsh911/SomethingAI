@@ -21,6 +21,40 @@ model User {
   mcpConnections  UserMcpConnection[]
   mcpConnectAttempts McpConnectAttempt[]
   mcpServers      McpServer[]         @relation("UserOwnedMcpServers")
+
+  modelKey UserModelKey?
+}
+
+/// Which company's API a user's model key belongs to. CUSTOM is any endpoint
+/// that speaks the OpenAI chat-completions protocol (Groq, Mistral, DeepSeek,
+/// xAI, OpenRouter, Together, a self-hosted gateway...).
+enum ModelProvider {
+  OPENAI
+  ANTHROPIC
+  GOOGLE
+  CUSTOM
+}
+
+/// The user's own AI provider key. Workflow generation and model steps run
+/// on it; there is no shared fallback key.
+model UserModelKey {
+  id     String @id @default(cuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  provider ModelProvider
+  model    String
+  /// Only for CUSTOM: the OpenAI-compatible base URL, e.g. https://api.groq.com/openai/v1
+  baseUrl  String?
+
+  /// Encrypted with src/lib/crypto.ts (MCP_TOKEN_ENCRYPTION_KEY). The worker
+  /// decrypts it with the same key, so the two must stay in sync.
+  apiKey  String
+  /// Last few characters, so the settings page can show which key is saved.
+  keyHint String
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 enum McpTransport {

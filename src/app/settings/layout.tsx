@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { AppShell } from "@/components/app-shell";
 import { getCurrentUser } from "@/lib/auth";
 import { listWorkflows } from "@/lib/workflows/store";
+import { SettingsTabs } from "./settings-tabs";
 
 export default async function SettingsLayout({
   children,
@@ -20,7 +21,10 @@ export default async function SettingsLayout({
         name: workflow.name,
       }))}
     >
-      {children}
+      <div className="flex h-full flex-col bg-canvas">
+        <SettingsTabs />
+        <div className="min-h-0 flex-1">{children}</div>
+      </div>
     </AppShell>
   );
 }

@@ -1,4 +1,5 @@
-// Package runner connects the engine to the database, Composio and OpenAI,
+// Package runner connects the engine to the database, Composio and each
+// user's own AI provider,
 // and runs three loops:
 //
 //   - schedule: turns due workflows into QUEUED runs.
@@ -19,6 +20,7 @@ import (
 	"somethingai/worker/internal/graph"
 	"somethingai/worker/internal/llm"
 	"somethingai/worker/internal/schedule"
+	"somethingai/worker/internal/secret"
 	"somethingai/worker/internal/store"
 )
 
@@ -44,20 +46,22 @@ type Runner struct {
 	cfg      Config
 	store    *store.Store
 	composio *composio.Client
-	llm      *llm.Client
-	log      *slog.Logger
+	// keys decrypts users' saved AI keys; nil when the worker was started
+	// without MCP_TOKEN_ENCRYPTION_KEY, which fails model steps only.
+	keys *secret.Key
+	log  *slog.Logger
 
 	slots chan struct{}
 	wake  chan struct{}
 	wg    sync.WaitGroup
 }
 
-func New(cfg Config, st *store.Store, cc *composio.Client, lc *llm.Client, log *slog.Logger) *Runner {
+func New(cfg Config, st *store.Store, cc *composio.Client, keys *secret.Key, log *slog.Logger) *Runner {
 	return &Runner{
 		cfg:      cfg,
 		store:    st,
 		composio: cc,
-		llm:      lc,
+		keys:     keys,
 		log:      log,
 		slots:    make(chan struct{}, cfg.Concurrency),
 		wake:     make(chan struct{}, 1),
@@ -276,6 +280,14 @@ func (r *Runner) liveEnv(ctx context.Context, userID string) (engine.Env, error)
 	// over a fresh counter every time and steps run sequentially within it.
 	var tokensUsed int
 
+	// The owner's model is loaded on the first model step, so workflows that
+	// only call tools never need a key. Loaded once, like accounts above.
+	var (
+		model       llm.Model
+		modelErr    error
+		modelLoaded bool
+	)
+
 	return engine.Env{
 		CallTool: func(ctx context.Context, call engine.ToolCall) (any, error) {
 			account, connected := accounts[call.ServerSlug]
@@ -299,9 +311,17 @@ func (r *Runner) liveEnv(ctx context.Context, userID string) (engine.Env, error)
 				)
 			}
 
+			if !modelLoaded {
+				model, modelErr = r.userModel(ctx, userID)
+				modelLoaded = true
+			}
+			if modelErr != nil {
+				return "", modelErr
+			}
+
 			var tokens int
 			out, err := r.withStepTimeout(ctx, "the model step", func(ctx context.Context) (any, error) {
-				text, n, err := r.llm.Transform(ctx, call.Instruction, engine.Stringify(call.Input))
+				text, n, err := model.Transform(ctx, call.Instruction, engine.Stringify(call.Input))
 				tokens = n
 				return text, err
 			})
@@ -312,6 +332,30 @@ func (r *Runner) liveEnv(ctx context.Context, userID string) (engine.Env, error)
 			return out.(string), nil
 		},
 	}, nil
+}
+
+// userModel builds a client for the workflow owner's own AI key.
+func (r *Runner) userModel(ctx context.Context, userID string) (llm.Model, error) {
+	saved, found, err := r.store.ModelKey(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("load the AI key: %w", err)
+	}
+	if !found {
+		return nil, errors.New("this step needs an AI model, and no AI key is saved. Add yours under Settings → AI model")
+	}
+	if r.keys == nil {
+		return nil, errors.New("the worker cannot read saved AI keys because MCP_TOKEN_ENCRYPTION_KEY is not set")
+	}
+	apiKey, err := r.keys.Decrypt(saved.EncryptedAPIKey)
+	if err != nil {
+		return nil, fmt.Errorf("could not read the saved AI key (%v); save it again under Settings → AI model", err)
+	}
+	return llm.New(llm.Config{
+		Provider: saved.Provider,
+		Model:    saved.Model,
+		BaseURL:  saved.BaseURL,
+		APIKey:   apiKey,
+	})
 }
 
 // withStepTimeout gives one call StepTimeout and names it if it runs over. A

@@ -16,7 +16,6 @@
       "essential": true,
       "stopTimeout": 120,
       "environment": [
-        { "name": "OPENAI_STEP_MODEL", "value": "gpt-5.5" },
         { "name": "WORKER_CONCURRENCY", "value": "4" }
       ],
       "secrets": [
@@ -29,8 +28,8 @@
           "valueFrom": "arn:aws:ssm:us-east-2:635738234685:parameter/somethingai/COMPOSIO_API_KEY"
         },
         {
-          "name": "OPENAI_API_KEY",
-          "valueFrom": "arn:aws:ssm:us-east-2:635738234685:parameter/somethingai/OPENAI_API_KEY"
+          "name": "MCP_TOKEN_ENCRYPTION_KEY",
+          "valueFrom": "arn:aws:ssm:us-east-2:635738234685:parameter/somethingai/MCP_TOKEN_ENCRYPTION_KEY"
         }
       ],
       "logConfiguration": {

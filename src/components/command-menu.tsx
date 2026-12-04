@@ -7,6 +7,7 @@ import {
   Monitor,
   Moon,
   Palette,
+  KeyRound,
   Plug,
   Sparkles,
   Sun,
@@ -51,6 +52,14 @@ export function CommandMenu({
         group: "Navigate",
         keywords: ["connect", "gmail", "github", "slack", "mcp"],
         href: "/settings/integrations",
+      },
+      {
+        id: "ai-model",
+        label: "AI model and API key",
+        icon: <KeyRound />,
+        group: "Navigate",
+        keywords: ["openai", "anthropic", "claude", "gemini", "key", "llm", "provider"],
+        href: "/settings/ai-model",
       },
       {
         id: "theme",

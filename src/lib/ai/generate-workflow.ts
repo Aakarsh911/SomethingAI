@@ -1,5 +1,8 @@
-import OpenAI from "openai";
-import { zodTextFormat } from "openai/helpers/zod";
+import {
+  generateStructured,
+  ModelProviderError,
+  type ModelConfig,
+} from "@/lib/ai/model-client";
 import { z } from "zod";
 import {
   CURRENT_GRAPH_VERSION,
@@ -26,10 +29,6 @@ import {
  * picking a near-miss tool, inventing a schedule the user did not ask for —
  * that a draft the user confirms is the only honest design. The caller saves.
  */
-
-// Latest general-purpose model at time of writing; override to trade quality
-// for cost and latency, both of which the user feels directly in a chat.
-const MODEL = process.env.OPENAI_MODEL ?? "gpt-5.5";
 
 /**
  * The model's output shape, deliberately flatter than WorkflowGraph.
@@ -186,31 +185,6 @@ export type GenerationResult =
 export type BuilderMessage = { role: "user" | "assistant"; content: string };
 
 export class GenerationError extends Error {}
-
-/** Turns a provider failure into a message the builder can show. */
-function mappedProviderError(error: unknown): Error {
-  if (error instanceof OpenAI.APIError) {
-    if (
-      error.code === "credit_balance_exhausted" ||
-      error.type === "insufficient_quota"
-    ) {
-      return new GenerationError(
-        "OpenAI has no credits left on this API key. Add credits in the OpenAI billing settings and try again.",
-      );
-    }
-    if (error.status === 429) {
-      return new GenerationError(
-        "The model is rate-limited right now. Wait a moment and try again.",
-      );
-    }
-    if (error.status === 401) {
-      return new GenerationError(
-        "The OpenAI API key was refused. Check OPENAI_API_KEY.",
-      );
-    }
-  }
-  return error instanceof Error ? error : new Error("Unknown provider error.");
-}
 
 export type ExistingWorkflowContext = {
   name: string;
@@ -668,11 +642,9 @@ export async function generateWorkflowDraft(input: {
   identity: Identity;
   existing?: ExistingWorkflowContext;
   now?: Date;
+  /** The user's own model; see src/lib/ai/model-keys.ts. */
+  model: ModelConfig;
 }): Promise<GenerationResult> {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) {
-    throw new GenerationError("OPENAI_API_KEY is not set.");
-  }
   const connectable = input.connectable ?? [];
   if (input.tools.length === 0 && connectable.length === 0 && !input.existing) {
     throw new GenerationError(
@@ -684,31 +656,28 @@ export async function generateWorkflowDraft(input: {
   }
 
   const now = input.now ?? new Date();
-  const client = new OpenAI({ apiKey });
-
   let plan: z.infer<typeof planSchema> | null;
   try {
-    const response = await client.responses.parse({
-      model: MODEL,
-      input: [
-        {
-          role: "system",
-          content: systemPrompt(
-            input.tools,
-            connectable,
-            input.timezone,
-            now,
-            input.identity,
-            input.existing,
-          ),
-        },
-        ...input.messages,
-      ],
-      text: { format: zodTextFormat(planSchema, "workflow_plan") },
+    plan = await generateStructured({
+      config: input.model,
+      system: systemPrompt(
+        input.tools,
+        connectable,
+        input.timezone,
+        now,
+        input.identity,
+        input.existing,
+      ),
+      messages: input.messages,
+      schema: planSchema,
+      name: "workflow_plan",
     });
-    plan = response.output_parsed;
   } catch (error) {
-    throw mappedProviderError(error);
+    // Worded for the user already: a refused key, no credits, a bad model.
+    if (error instanceof ModelProviderError) {
+      throw new GenerationError(error.message);
+    }
+    throw error;
   }
   if (!plan) {
     throw new GenerationError("The model returned no usable plan.");

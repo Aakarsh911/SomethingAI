@@ -1,4 +1,5 @@
 import { getCurrentUser, unauthorized } from "@/lib/auth";
+import { getModelConfig, MissingModelKeyError } from "@/lib/ai/model-keys";
 import {
   availableToolsForUser,
   connectableCatalogForUser,
@@ -82,6 +83,13 @@ export async function POST(
   const claimed =
     typeof body.timezone === "string" ? body.timezone.trim() : "";
   const timezone = isValidTimezone(claimed) ? claimed : "UTC";
+  // Generation runs on the user's own provider key; there is no shared one.
+  const model = await getModelConfig(user.id);
+  if (!model) {
+    const missing = new MissingModelKeyError();
+    return Response.json({ error: missing.message, code: missing.code }, { status: 409 });
+  }
+
   const [tools, accounts, connectable] = await Promise.all([
     availableToolsForUser(user.id),
     connectedAccountsForUser(user.id),
@@ -95,6 +103,7 @@ export async function POST(
       connectable,
       timezone,
       identity: { email: user.email, accounts },
+      model,
       existing: {
         name: workflow.name,
         description: workflow.description,
